@@ -1,5 +1,5 @@
 # If you come from bash you might have to change your $PATH.
-export PATH=$HOME/bin:/usr/local/bin:/usr/local/Cellar:/usr/local/opt/inetutils/libexec/gnubin:/usr/local/opt/ansible@7/bin:$HOME/.cabal/bin:$HOME/.ghcup/bin:/usr/local/opt/llvm/bin:$PATH
+export PATH=$HOME/bin:/usr/local/bin:/usr/local/Cellar:/usr/local/opt/inetutils/libexec/gnubin:/usr/local/opt/ansible@7/bin:$HOME/.cabal/bin:$HOME/.ghcup/bin:/usr/local/opt/llvm/bin:$HOME/.rd/bin:$PATH
 export LDFLAGS="-L/usr/local/opt/protobuf@3/lib"
 export CPPFLAGS="-I/usr/local/opt/protobuf@3/include"
 export PKG_CONFIG_PATH="/usr/local/opt/protobuf@3/lib/pkgconfig"
@@ -16,6 +16,7 @@ plugins=(
   z
   zsh-autosuggestions
   zsh-syntax-highlighting
+  vi-mode
 )
 
 # Path to your oh-my-zsh installation.
@@ -78,6 +79,31 @@ DISABLE_UNTRACKED_FILES_DIRTY="true"
 # or set a custom format using the strftime function format specifications,
 # see 'man strftime' for details.
 HIST_STAMPS="dd.mm.yyyy"
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=10000000
+SAVEHIST=10000000
+setopt INC_APPEND_HISTORY
+setopt SHARE_HISTORY
+setopt HIST_EXPIRE_DUPS_FIRST
+setopt HIST_IGNORE_DUPS
+setopt HIST_FIND_NO_DUPS
+setopt HIST_FIND_NO_DUPS
+setopt HIST_REDUCE_BLANKS
+
+# vi-mode plugin env-vars
+VI_MODE_RESET_PROMPT_ON_MODE_CHANGE=true
+VI_MODE_SET_CURSOR=true
+VI_MODE_CURSOR_NORMAL=2
+VI_MODE_CURSOR_VISUAL=2
+VI_MODE_CURSOR_INSERT=2
+
+autoload -U select-quoted
+zle -N select-quoted
+for m in visual viopp; do
+  for c in {a,i}{\',\",\`}; do
+    bindkey -M $m $c select-quoted
+  done
+done
 
 # Would you like to use another custom folder than $ZSH/custom?
 # ZSH_CUSTOM=/path/to/new-custom-folder
@@ -117,7 +143,7 @@ alias doas="doas --"
 alias rm='rm -i'
 alias cp='cp -i'
 alias mv='mv -i'
-alias lh='ls -halt'
+alias lh='ls -lhart'
 alias os='cat /etc/*release'
 alias h='history'
 alias b='cd ..'
@@ -149,6 +175,8 @@ export PS2="line continued: "
 
 # Get absolute path of file/dir
 function realdir() {
+  # Old exec command:
+  # local curDir=$(find ../ "$name" -exec readlink -f {} \;)
   local curDir="$(
     cd "$(dirname "$1")"
     pwd -P
@@ -210,63 +238,47 @@ function splitpath() {
 # the current one, also give us the ability to traverse between each node as well.
 function mndirs() {
   # Get 'ls' command's location: "/usr/bin/ls".
-  local lsLoc=$(whereis ls | cut -d ":" -d " " -f 2)
+  # local lsLoc=$(whereis ls | cut -d ":" -d " " -f 2)
 
-  # FIXME: if dir doesn't have children dir -> throw `error`.
+  local dirs=()
   # List all directory options and store in a/an list/array.
-  local opts=$(${lsLoc} -d */ | cut -d " " -f 1)
-  local optsArr=($opts)
+  find . -maxdepth 1 -mindepth 1 -type d -print | sort |
+    while IFS="\n" read -r dir; do dirs+=($dir); done
 
-  # Read array and separate to lines with line number.
-  IFS=' ' read -d '' -ra dirs <<<"${optsArr[@]}"
+  # @Note: Arithmetric expansion inside string literal: "<text> ... $((${#arr[@] + 1))".
+
   local q="Quit" b="Back"
-
-  # Arithmetric expansion inside string literal: "<text> ... $((${#arr[@] + 1))".
+  local opts=($q $b)
+  [[ "${#dirs[@]}" > 0 ]] && opts+=("${dirs[@]}")
 
   echo "Select directory you want to 'cd'."
-  select choice in "${dirs[@]}" "$b" "$q"; do
+  select choice in "${opts[@]}"; do
     [[ -n "$choice" ]] || {
       echo "Invalid choice. Please try again!" >&2
       continue
     }
     if [[ "${choice%/*}" = "$q" ]]; then
       {
-        echo "Quit prompt!" >&2
-        break
+        echo "INFO: Quit prompt!" >&1
+        return 203
       }
     elif [[ "${choice%/*}" = "$b" ]]; then
       {
-        echo "Back to father directory!" >&2
+        echo "INFO: Back to the previous directory!" >&1
         b
       }
     else
       cd $choice
-      echo "[cd] to [$choice]"
+      echo "INFO: [cd] to [$choice]; absolute path: [`realdir .`]"
     fi
 
-    # `2>&1`: captures `stderr` -> pipes it into `stdout` -> whole lots piped to `null`.
-    ls ./*/ >/dev/null 2>&1
+    # `2>&1`: captures `stderr` -> pour/pipe the output into `stdout` -> finally pipe everything to `null`.
+    # ls ./*/ 1>/dev/null 2>&1
 
     # Menu dirs recursion; `$?`: the exit status of the command above.
-    if [ $? == 0 ]; then
-      mndirs
-    else
-      {
-        echo "There is no more directory!" >&2
-        break
-      }
-    fi
-    break # Valid choice was made; exit the prompt.
+    mndirs
+    (( $? == 203 )) && break # `$q` choice was made; exit the prompt.
   done
-
-  # Old exec command:
-  # local curDir=$(find ../ "$name" -exec readlink -f {} \;)
-
-  # Split the chosen line in to only dir's name.
-  read -r name unused <<<"$choice"
-
-  # $curDir is global variable defined in `function realdir() {}`.
-  echo "Current directory: [$name]; absolute path: [$curDir]"
 }
 
 # Checking and retrieve the given file's privilege.
@@ -318,7 +330,7 @@ function daterepo() {
   fi
 }
 
-# Synchronize forked repositories up-to-date with the latest owner's commit.
+# Synchronize all the forked repositories up-to-date with their source repo's status.
 function syncforked() {
   gh repo list --fork --json 'nameWithOwner' --jq '.[] | .nameWithOwner | @text' |
     while read repo; {
@@ -436,5 +448,6 @@ function recentb() {
 # Global source configuration file:
 source $ZSH/oh-my-zsh.sh
 
+# @Test:
 # source ${ZSH_CUSTOM}/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 # export PATH="/usr/local/opt/ansible@7/bin:$PATH"
